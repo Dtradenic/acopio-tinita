@@ -1180,7 +1180,8 @@ function pintarLiq(liq) {
         '<div class="llCuenta">' + litros(d.litros) + ' L × C$ ' + esc(d.precio_texto) + '</div>' +
         '<div class="llPie"><span class="badge ' + (pag ? 'vd' : 'am') + '">' + (pag ? 'Pagado el ' + fdate(d.fecha_pago) : 'Pendiente') + '</span>' +
         (vig && !pag ? '<button class="btn chico" onclick="pagar(' + i + ')">Marcar pagado</button>' : '') +
-        (vig && pag && esAdmin() ? '<button class="btn sec chico" onclick="despagar(' + i + ')">Desmarcar</button>' : '') + '</div></li>';
+        (vig && pag && esAdmin() ? '<button class="btn sec chico" onclick="despagar(' + i + ')">Desmarcar</button>' : '') +
+        (vig ? '<button class="btn az chico" onclick="comprobante(' + i + ')">' + I('share') + 'Comprobante</button>' : '') + '</div></li>';
     }).join('') +
     '<li class="llTotal"><div class="llCab"><b>Total</b><span class="llTot">' + dinero(liq.total_cordobas) + '</span></div><div class="llCuenta">' + litros(liq.total_litros) + ' L</div></li></ul></div>';
   h += '<div class="caja"><h2>' + I('image') + 'Reporte de la semana</h2>' + bloqueReporte() + '</div>';
@@ -1378,6 +1379,158 @@ function repImprimir() {
     var lanzar = function () { window.print(); };
     if (img.complete) setTimeout(lanzar, 100); else img.onload = lanzar;
   }).catch(function (e) { aviso('No se pudo preparar la impresión: ' + e.message, 'err'); });
+}
+
+/* ============ Comprobante por lechero (imagen tipo recibo + texto para WhatsApp) ============ */
+var CP = { liqId: null, datos: null, blob: null, nombre: '', texto: '', tel: '' };
+// Entregas de la semana (todas) y teléfonos; se guardan mientras se mire la misma liquidación.
+function datosComprobantes(liq) {
+  if (CP.liqId === liq.id && CP.datos) return Promise.resolve(CP.datos);
+  return Promise.all([llamar('historialProductor', null, liq.semana_inicio, liq.semana_fin), llamar('productores', true)]).then(function (rs) {
+    var porProd = {}, tels = {};
+    rs[0].forEach(function (e) { (porProd[e.productor_id] = porProd[e.productor_id] || {})[e.fecha] = e; });
+    rs[1].forEach(function (p) { tels[p.id] = p.telefono || ''; });
+    CP.liqId = liq.id; CP.datos = { porProd: porProd, tels: tels };
+    return CP.datos;
+  });
+}
+// Una fila por día, de sábado a viernes; los días sin entrega quedan con litros nulos.
+function diasComprobante(liq, d, datos) {
+  var mias = datos.porProd[d.productor_id] || {}, filas = [];
+  for (var k = 0; k < 7; k++) {
+    var f = sumDias(liq.semana_inicio, k), e = mias[f];
+    filas.push({ fecha: f, dia: cap(nombreDia(f)), corto: f.slice(8, 10) + '/' + f.slice(5, 7),
+      litros: e ? num(e.litros) : null, precio: e ? num(e.precio) : null, valor: e ? num(e.valor) : null });
+  }
+  return filas;
+}
+function textoComprobante(liq, d, dias) {
+  var t = '*Miniacopio de Leche Doña Tinita*\nComprobante de pago semanal\n\n*' + d.productor_nombre + '*\n' + periodoLargo(liq.semana_inicio, liq.semana_fin) + '\n\n';
+  t += dias.map(function (x) { return x.dia + ' ' + x.corto + ': ' + (x.litros == null ? '—' : litros(x.litros) + ' L'); }).join('\n');
+  t += '\n\n*Total leche: ' + litros(d.litros) + ' L*\nPrecio por litro: C$ ' + d.precio_texto + '\n*Total de pago: ' + dinero(d.total) + '*\n';
+  t += d.estado === 'Pagado' ? 'Pagado el ' + fdate(d.fecha_pago) : 'Pendiente de pago';
+  return t + '\n\n¡Gracias por su leche!';
+}
+function dibujarComprobante(liq, d, dias) {
+  var W = 720, M = 44, AN = W - 2 * M, AZUL = '#0d3a73', VERDE = '#2e8b3a', GRIS = '#5b6b7c', NEGRO = '#13243a';
+  // Se dibuja dos veces: la primera solo mide la altura; la segunda pinta.
+  function dibujar(c, pintar) {
+    var y = 0;
+    function txt(t, x, alin, color, px, peso) { if (px) c.font = fnt(px, peso); if (pintar) { c.fillStyle = color || NEGRO; c.textAlign = alin || 'left'; c.fillText(t, x, y); } }
+    function raya(grosor, color, punteada) {
+      if (!pintar) return;
+      c.save(); c.strokeStyle = color || '#cfd8e3'; c.lineWidth = grosor || 2; if (punteada) c.setLineDash([8, 6]);
+      c.beginPath(); c.moveTo(M, y); c.lineTo(W - M, y); c.stroke(); c.restore();
+    }
+    function fila(izq, der, px, peso, color) { y += px + 12; txt(izq, M, 'left', color, px, peso); txt(der, W - M, 'right', color, px, peso); }
+    if (pintar) {
+      c.fillStyle = '#fff'; c.fillRect(0, 0, W, c.canvas.height);
+      // encabezado azul con la vaquita y onda verde
+      c.fillStyle = AZUL; c.fillRect(0, 0, W, 176);
+      c.fillStyle = '#fff'; c.beginPath(); c.arc(96, 84, 62, 0, Math.PI * 2); c.fill();
+      canvasPartes(c, D_CABEZA, 47, 35, 0.98);
+      c.save(); c.scale(W / 1080, 1); c.translate(0, -78);
+      c.fillStyle = '#7cc66a'; c.fill(new Path2D('M0 208C200 178 380 256 600 228S940 186 1080 216V268H0z'));
+      c.fillStyle = VERDE; c.fill(new Path2D('M0 234C220 204 420 268 640 244S950 220 1080 240V268H0z'));
+      c.restore();
+    }
+    y = 72; txt('Miniacopio de Leche', 180, 'left', '#fff', 30, 800);
+    y = 128; c.font = fnt(56, 800, true); if (pintar) { c.fillStyle = '#fff'; c.textAlign = 'left'; c.fillText('Doña Tinita', 180, y); }
+    // título
+    y = 236; txt('COMPROBANTE DE PAGO', W / 2, 'center', AZUL, 36, 800);
+    y += 34; txt(fitTexto(c, periodoLargo(liq.semana_inicio, liq.semana_fin), AN, 24, 600), W / 2, 'center', GRIS);
+    // productor
+    y += 24;
+    if (pintar) { c.fillStyle = '#eaf1f9'; c.fillRect(M, y, AN, 84); }
+    y += 32; txt('Productor', M + 20, 'left', GRIS, 20, 600);
+    y += 36; txt(fitTexto(c, d.productor_nombre, AN - 40, 32, 800), M + 20, 'left', AZUL);
+    y += 16;
+    // tabla por día
+    y += 26; raya(2, NEGRO);
+    var xL = 400, xP = 530;
+    y += 30; txt('DÍA', M, 'left', GRIS, 19, 700); txt('LITROS', xL, 'right', GRIS, 19, 700); txt('PRECIO', xP, 'right', GRIS, 19, 700); txt('VALOR', W - M, 'right', GRIS, 19, 700);
+    y += 14; raya(1);
+    dias.forEach(function (x) {
+      var hay = x.litros != null;
+      y += 42;
+      txt(x.dia, M, 'left', hay ? NEGRO : '#9aa7b4', 25, 700);
+      c.font = fnt(25, 700); var wd = c.measureText(x.dia + ' ').width;
+      txt(x.corto, M + wd, 'left', '#9aa7b4', 21, 500);
+      if (hay) {
+        txt(litros(x.litros) + ' L', xL, 'right', NEGRO, 25, 700);
+        txt(x.precio.toFixed(2), xP, 'right', GRIS, 22, 500);
+        txt(dinero(x.valor), W - M, 'right', NEGRO, 24, 600);
+      } else {
+        txt('—', xL, 'right', '#9aa7b4', 25, 500); txt('—', W - M, 'right', '#9aa7b4', 25, 500);
+      }
+      y += 16; raya(1, '#e3e9f0', true);
+    });
+    // totales
+    y += 8;
+    if (pintar) { c.fillStyle = '#d8efd4'; c.fillRect(M, y, AN, 64); }
+    y += 43; txt('TOTAL LECHE', M + 20, 'left', AZUL, 27, 800); txt(litros(d.litros) + ' L', W - M - 20, 'right', AZUL, 30, 800);
+    y += 21; fila('Precio por litro', 'C$ ' + d.precio_texto, 23, 500, GRIS);
+    y += 18;
+    if (pintar) { c.fillStyle = AZUL; c.fillRect(M, y, AN, 80); }
+    y += 52; txt('TOTAL DE PAGO', M + 22, 'left', '#fff', 31, 800); txt(dinero(d.total), W - M - 22, 'right', '#fff', 36, 800);
+    y += 28;
+    var pag = d.estado === 'Pagado';
+    fila('Estado', pag ? 'Pagado el ' + fdate(d.fecha_pago) : 'Pendiente de pago', 23, 700, pag ? VERDE : '#b45309');
+    fila('Elaborado por', liq.generada_por || S.nombre || '', 21, 500, GRIS);
+    fila('Generado', fdate(ahoraTxt()), 21, 500, GRIS);
+    // pie
+    y += 26; raya(2, '#cfd8e3', true);
+    y += 46; txt('¡Gracias por su leche!', W / 2, 'center', VERDE, 28, 800);
+    y += 30; txt('Comprobante interno del acopio.', W / 2, 'center', GRIS, 19, 500);
+    var H = y + 110;
+    if (pintar) {
+      c.fillStyle = '#9ad57e'; c.fill(new Path2D('M0 ' + (H - 70) + 'C180 ' + (H - 100) + ' 360 ' + (H - 50) + ' 720 ' + (H - 84) + 'V' + H + 'H0z'));
+      c.fillStyle = VERDE; c.fill(new Path2D('M0 ' + (H - 36) + 'C200 ' + (H - 62) + ' 430 ' + (H - 20) + ' 720 ' + (H - 46) + 'V' + H + 'H0z'));
+    }
+    return H;
+  }
+  var alto = Math.ceil(dibujar(document.createElement('canvas').getContext('2d'), false));
+  var cv = document.createElement('canvas'); cv.width = W; cv.height = alto;
+  dibujar(cv.getContext('2d'), true);
+  return cv;
+}
+function comprobante(i) {
+  var liq = L.liq, d = liq.detalle[i];
+  Promise.all([listoCanvas(), datosComprobantes(liq)]).then(function (rs) {
+    var dias = diasComprobante(liq, d, rs[1]);
+    var cv = dibujarComprobante(liq, d, dias);
+    CP.nombre = 'comprobante_' + sinTildesNombre(d.productor_nombre) + '_' + liq.semana_inicio + '.png';
+    CP.texto = textoComprobante(liq, d, dias);
+    CP.tel = rs[1].tels[d.productor_id] || '';
+    CP.blob = null;
+    cv.toBlob(function (b) { CP.blob = b; }, 'image/png');
+    var url = cv.toDataURL('image/png');
+    modal({
+      titulo: 'Comprobante · ' + d.productor_nombre, sinfoco: true,
+      html: '<img class="imgRep" alt="Comprobante de ' + esc(d.productor_nombre) + '" src="' + url + '">' +
+        '<button type="button" class="btn btnWa" onclick="cpCompartir()">' + I('share') + 'Compartir imagen</button>' +
+        '<button type="button" class="btn sec" style="width:100%;margin-top:8px" onclick="cpTexto()">Enviar como texto por WhatsApp</button>' +
+        '<p class="nota" style="margin-top:8px">Si no se abre el menú, mantenga presionada la imagen para guardarla o compartirla.</p>',
+      botones: [{ t: 'Cerrar', cls: 'sec', val: null }]
+    });
+  }).catch(function (e) { aviso('No se pudo preparar el comprobante: ' + (e && e.message ? e.message : e), 'err'); });
+}
+function sinTildesNombre(s) { return String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, ''); }
+function cpCompartir() {
+  var b = CP.blob;
+  if (!b) { aviso('La imagen todavía se está preparando. Toque otra vez.', 'err'); return; }
+  var archivo = null;
+  try { archivo = new File([b], CP.nombre, { type: 'image/png' }); } catch (e) { archivo = null; }
+  if (archivo && navigator.share && (!navigator.canShare || navigator.canShare({ files: [archivo] }))) {
+    navigator.share({ files: [archivo], title: 'Comprobante de pago' }).catch(function (e) { if (!e || e.name !== 'AbortError') bajar(b, CP.nombre); });
+  } else {
+    bajar(b, CP.nombre); aviso('Imagen descargada. Envíela desde WhatsApp.');
+  }
+}
+function cpTexto() {
+  var n = String(CP.tel || '').replace(/\D/g, '');
+  var numero = n.length === 8 ? '505' + n : n.length >= 11 ? n : '';
+  window.open('https://wa.me/' + numero + '?text=' + encodeURIComponent(CP.texto), '_blank', 'noopener');
 }
 
 /* ============ Exportar a Excel (.xlsx real, sin librerías) y CSV ============ */
