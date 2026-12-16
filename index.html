@@ -1069,7 +1069,7 @@ function revisarPrecio() {
 }
 
 /* ============ Liquidación semanal ============ */
-var L = { inicio: '', liq: null, sems: [], abrirId: null, canvas: null, precio: null };
+var L = { inicio: '', liq: null, borr: null, sems: [], abrirId: null, canvas: null, precio: null };
 function abrirLiq(id) { L.abrirId = id; ir('liquidacion'); }
 function ordenarSems() { L.sems.sort(function (a, b) { return a.inicio < b.inicio ? 1 : -1; }); }
 V.liquidacion = function () {
@@ -1124,7 +1124,36 @@ function resumenHtml(lit, precio, total) {
 function pintarSinLiquidar(s, lit, precio, total) {
   $('lDetalle').innerHTML = resumenHtml(lit, precio, total) +
     (s.estado === 'Anulada' ? '<p><span class="badge rj">La liquidación anterior fue anulada</span></p>' : '') +
-    '<button class="btn grande" style="margin-bottom:14px" onclick="generarLiq(\'' + s.inicio + '\')">' + I('calGrid') + 'Generar liquidación</button>';
+    '<button class="btn grande" style="margin-bottom:14px" onclick="generarLiq(\'' + s.inicio + '\')">' + I('calGrid') + 'Generar liquidación</button>' +
+    '<div class="caja"><h2>' + I('share') + 'Comprobantes (borrador)</h2>' +
+    '<p class="nota" style="margin:0 0 8px">La semana todavía no está liquidada: los comprobantes salen marcados como borrador.</p><div id="lBorr">Cargando…</div></div>';
+  pintarBorradores(s);
+}
+// Lista de lecheros de una semana sin liquidar, calculada con las entregas registradas.
+function pintarBorradores(s) {
+  var liq = { id: 'b' + s.inicio, semana_inicio: s.inicio, semana_fin: s.fin, generada_por: S.nombre || '', borrador: true, detalle: [] };
+  CP.liqId = null; CP.datos = null;
+  datosComprobantes(liq).then(function (datos) {
+    if (L.inicio !== s.inicio || !$('lBorr')) return;
+    datos.prods.forEach(function (p) {
+      var mias = datos.porProd[p.id] || {}, fechas = Object.keys(mias);
+      if (!p.activo && !fechas.length) return;
+      var lit = 0, tot = 0, precios = [];
+      fechas.sort().forEach(function (f) {
+        var e = mias[f]; lit += num(e.litros); tot += num(e.valor);
+        var pr = num(e.precio).toFixed(2);
+        if (num(e.litros) > 0 && precios.indexOf(pr) < 0) precios.push(pr);
+      });
+      liq.detalle.push({ productor_id: p.id, productor_nombre: p.nombre, litros: Math.round(lit * 10) / 10, total: Math.round(tot * 100) / 100,
+        precio_texto: precios.join(' / '), estado: 'Borrador' });
+    });
+    L.borr = liq;
+    $('lBorr').innerHTML = liq.detalle.length ? '<ul class="liqLista">' + liq.detalle.map(function (d, i) {
+      return '<li><div class="llCab"><b>' + esc(d.productor_nombre) + '</b><span class="llTot">' + dinero(d.total) + '</span></div>' +
+        '<div class="llCuenta">' + litros(d.litros) + ' L</div>' +
+        '<div class="llPie"><span class="badge am">Sin liquidar</span><button class="btn az chico" onclick="comprobante(' + i + ', true)">' + I('share') + 'Comprobante</button></div></li>';
+    }).join('') + '</ul>' : vacioSvg('No hay lecheros para mostrar.');
+  }).catch(function (e) { if ($('lBorr')) $('lBorr').textContent = 'No se pudieron cargar los lecheros: ' + (e && e.message ? e.message : e); });
 }
 function cargarSemana(ini) {
   var s = semanaDeIni(ini);
@@ -1390,7 +1419,7 @@ function datosComprobantes(liq) {
     var porProd = {}, tels = {};
     rs[0].forEach(function (e) { (porProd[e.productor_id] = porProd[e.productor_id] || {})[e.fecha] = e; });
     rs[1].forEach(function (p) { tels[p.id] = p.telefono || ''; });
-    CP.liqId = liq.id; CP.datos = { porProd: porProd, tels: tels };
+    CP.liqId = liq.id; CP.datos = { porProd: porProd, tels: tels, prods: rs[1] };
     return CP.datos;
   });
 }
@@ -1405,10 +1434,10 @@ function diasComprobante(liq, d, datos) {
   return filas;
 }
 function textoComprobante(liq, d, dias) {
-  var t = '*Miniacopio de Leche Doña Tinita*\nComprobante de pago semanal\n\n*' + d.productor_nombre + '*\n' + periodoLargo(liq.semana_inicio, liq.semana_fin) + '\n\n';
+  var t = '*Miniacopio de Leche Doña Tinita*\nComprobante de pago semanal' + (liq.borrador ? '\n_BORRADOR: semana sin liquidar_' : '') + '\n\n*' + d.productor_nombre + '*\n' + periodoLargo(liq.semana_inicio, liq.semana_fin) + '\n\n';
   t += dias.map(function (x) { return x.dia + ' ' + x.corto + ': ' + (x.litros == null ? '—' : litros(x.litros) + ' L'); }).join('\n');
-  t += '\n\n*Total leche: ' + litros(d.litros) + ' L*\nPrecio por litro: C$ ' + d.precio_texto + '\n*Total de pago: ' + dinero(d.total) + '*\n';
-  t += d.estado === 'Pagado' ? 'Pagado el ' + fdate(d.fecha_pago) : 'Pendiente de pago';
+  t += '\n\n*Total leche: ' + litros(d.litros) + ' L*\nPrecio por litro: ' + (d.precio_texto ? 'C$ ' + d.precio_texto : '—') + '\n*Total de pago: ' + dinero(d.total) + '*\n';
+  t += liq.borrador ? 'Borrador: el pago se confirma al liquidar la semana.' : d.estado === 'Pagado' ? 'Pagado el ' + fdate(d.fecha_pago) : 'Pendiente de pago';
   return t + '\n\n¡Gracias por su leche!';
 }
 function dibujarComprobante(liq, d, dias) {
@@ -1439,6 +1468,11 @@ function dibujarComprobante(liq, d, dias) {
     // título
     y = 236; txt('COMPROBANTE DE PAGO', W / 2, 'center', AZUL, 36, 800);
     y += 34; txt(fitTexto(c, periodoLargo(liq.semana_inicio, liq.semana_fin), AN, 24, 600), W / 2, 'center', GRIS);
+    if (liq.borrador) {
+      y += 18;
+      if (pintar) { c.save(); c.strokeStyle = '#b45309'; c.lineWidth = 4; c.strokeRect(M + 60, y, AN - 120, 54); c.restore(); }
+      y += 38; txt('BORRADOR · SEMANA SIN LIQUIDAR', W / 2, 'center', '#b45309', 24, 800); y += 16;
+    }
     // productor
     y += 24;
     if (pintar) { c.fillStyle = '#eaf1f9'; c.fillRect(M, y, AN, 84); }
@@ -1469,14 +1503,14 @@ function dibujarComprobante(liq, d, dias) {
     y += 8;
     if (pintar) { c.fillStyle = '#d8efd4'; c.fillRect(M, y, AN, 64); }
     y += 43; txt('TOTAL LECHE', M + 20, 'left', AZUL, 27, 800); txt(litros(d.litros) + ' L', W - M - 20, 'right', AZUL, 30, 800);
-    y += 21; fila('Precio por litro', 'C$ ' + d.precio_texto, 23, 500, GRIS);
+    y += 21; fila('Precio por litro', d.precio_texto ? 'C$ ' + d.precio_texto : '—', 23, 500, GRIS);
     y += 18;
     if (pintar) { c.fillStyle = AZUL; c.fillRect(M, y, AN, 80); }
     y += 52; txt('TOTAL DE PAGO', M + 22, 'left', '#fff', 31, 800); txt(dinero(d.total), W - M - 22, 'right', '#fff', 36, 800);
     y += 28;
     var pag = d.estado === 'Pagado';
-    fila('Estado', pag ? 'Pagado el ' + fdate(d.fecha_pago) : 'Pendiente de pago', 23, 700, pag ? VERDE : '#b45309');
-    fila('Elaborado por', liq.generada_por || S.nombre || '', 21, 500, GRIS);
+    fila('Estado', liq.borrador ? 'Borrador · sin liquidar' : pag ? 'Pagado el ' + fdate(d.fecha_pago) : 'Pendiente de pago', 23, 700, pag ? VERDE : '#b45309');
+    fila(liq.borrador ? 'Preparado por' : 'Elaborado por', liq.generada_por || S.nombre || '', 21, 500, GRIS);
     fila('Generado', fdate(ahoraTxt()), 21, 500, GRIS);
     // pie
     y += 26; raya(2, '#cfd8e3', true);
@@ -1494,19 +1528,19 @@ function dibujarComprobante(liq, d, dias) {
   dibujar(cv.getContext('2d'), true);
   return cv;
 }
-function comprobante(i) {
-  var liq = L.liq, d = liq.detalle[i];
+function comprobante(i, borr) {
+  var liq = borr ? L.borr : L.liq, d = liq.detalle[i];
   Promise.all([listoCanvas(), datosComprobantes(liq)]).then(function (rs) {
     var dias = diasComprobante(liq, d, rs[1]);
     var cv = dibujarComprobante(liq, d, dias);
-    CP.nombre = 'comprobante_' + sinTildesNombre(d.productor_nombre) + '_' + liq.semana_inicio + '.png';
+    CP.nombre = (liq.borrador ? 'borrador_' : 'comprobante_') + sinTildesNombre(d.productor_nombre) + '_' + liq.semana_inicio + '.png';
     CP.texto = textoComprobante(liq, d, dias);
     CP.tel = rs[1].tels[d.productor_id] || '';
     CP.blob = null;
     cv.toBlob(function (b) { CP.blob = b; }, 'image/png');
     var url = cv.toDataURL('image/png');
     modal({
-      titulo: 'Comprobante · ' + d.productor_nombre, sinfoco: true,
+      titulo: (liq.borrador ? 'Borrador · ' : 'Comprobante · ') + d.productor_nombre, sinfoco: true,
       html: '<img class="imgRep" alt="Comprobante de ' + esc(d.productor_nombre) + '" src="' + url + '">' +
         '<button type="button" class="btn btnWa" onclick="cpCompartir()">' + I('share') + 'Compartir imagen</button>' +
         '<button type="button" class="btn sec" style="width:100%;margin-top:8px" onclick="cpTexto()">Enviar como texto por WhatsApp</button>' +
